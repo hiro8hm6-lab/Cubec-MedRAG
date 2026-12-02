@@ -66,6 +66,8 @@ def _evaluate_with_retry(
     if eval_models is None:
         eval_models = [
             "gemini-3.8-flash",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
         ]
 
     api_key = _get_gemini_api_key()
@@ -100,7 +102,7 @@ def _evaluate_with_retry(
                     )
                     time.sleep(sleep_sec)
                 else:
-                    print(f"[RAGAS評価 | {model_name}] 再試行上限に達しました。")
+                    print(f"[RAGAS評価 | {model_name}] 再試行上限に達しました。次の候補モデルへ切り替えます。")
 
     raise RuntimeError(f"すべての評価モデルでRAGAS評価に失敗しました: {last_error}")
 

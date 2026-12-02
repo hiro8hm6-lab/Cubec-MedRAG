@@ -15,6 +15,8 @@ from rag_pdf_reader import load_pdf_documents
 STORAGE_ROOT = "./storage"
 MODEL_CANDIDATES = [
     "models/gemini-3.8-flash",
+    "models/gemini-2.5-flash",
+    "models/gemini-2.5-flash-lite",
 ]
 _EMBED_MODEL_CACHE: HuggingFaceEmbedding | None = None
 
@@ -30,11 +32,18 @@ def _get_api_key() -> str | None:
 def is_daily_quota_error(exc: Exception) -> bool:
     """RPD（日次上限）超過かどうかを判定する"""
     msg = str(exc).upper()
+    has_long_retry = False
+    if "RETRYDELAY" in msg:
+        tail = msg.split("RETRYDELAY", 1)[-1][:12]
+        digits = "".join(ch for ch in tail if ch.isdigit())
+        if digits and int(digits) > 300:
+            has_long_retry = True
+
     return (
         "GENERATEREQUESTSPERDAY" in msg
         or "PER DAY" in msg
         or "LIMIT: 20" in msg
-        or ("429" in msg and ("1H" in msg or "2H" in msg or "RETRYDELAY" in msg and "S'" in msg and int("".join(ch for ch in msg.split("RETRYDELAY")[-1][:10] if ch.isdigit()) or "0") > 300))
+        or ("429" in msg and ("1H" in msg or "2H" in msg or has_long_retry))
     )
 
 
@@ -85,7 +94,7 @@ def call_llm_with_retry(
                     )
                     time.sleep(sleep_sec)
                 else:
-                    print(f"[{model_name}] 再試行上限に達しました。")
+                    print(f"[{model_name}] 再試行上限に達しました。次の候補モデルへ切り替えます。")
 
     raise RuntimeError(f"候補モデルで応答に失敗しました: {last_error}")
 
