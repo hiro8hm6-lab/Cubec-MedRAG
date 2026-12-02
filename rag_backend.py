@@ -1,102 +1,190 @@
 import os
 import time
-from dotenv import load_dotenv
-import fitz  # PyMuPDF: 高精度なPDFテキスト抽出ライブラリ
-from google.genai.errors import ServerError
-from llama_index.core import Document, Settings, VectorStoreIndex
+from typing import Any
+from llama_index.core import (
+    Settings,
+    StorageContext,
+    VectorStoreIndex,
+    load_index_from_storage,
+)
+from llama_index.core.node_parser import SentenceSplitter
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 from llama_index.llms.google_genai import GoogleGenAI
+from rag_pdf_reader import load_pdf_documents
 
-# 環境変数の読み込み
-load_dotenv()
+STORAGE_ROOT = "./storage"
+MODEL_CANDIDATES = [
+    "models/gemini-3.8-flash",
+]
+_EMBED_MODEL_CACHE: HuggingFaceEmbedding | None = None
 
 
-def create_local_rag_engine(pdf_dir="PDF"):
-  """PyMuPDFを使用してPDFから高精度にテキストを抽出し、
+class DailyQuotaExceededError(RuntimeError):
+    """1日あたり（RPD）のクォータ上限に達したことを表す例外"""
 
-  LlamaIndexのベクトル検索エンジンを構築する
-  """
-  if not os.path.exists(pdf_dir) or not os.listdir(pdf_dir):
-    raise FileNotFoundError(
-        f"'{pdf_dir}' フォルダが見つからないか、PDFが含まれていません。"
+
+def _get_api_key() -> str | None:
+    return os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+
+
+def is_daily_quota_error(exc: Exception) -> bool:
+    """RPD（日次上限）超過かどうかを判定する"""
+    msg = str(exc).upper()
+    return (
+        "GENERATEREQUESTSPERDAY" in msg
+        or "PER DAY" in msg
+        or "LIMIT: 20" in msg
+        or ("429" in msg and ("1H" in msg or "2H" in msg or "RETRYDELAY" in msg and "S'" in msg and int("".join(ch for ch in msg.split("RETRYDELAY")[-1][:10] if ch.isdigit()) or "0") > 300))
     )
 
-  print("🔄 ローカルEmbeddingモデルをロード中...")
-  Settings.embed_model = HuggingFaceEmbedding(
-      model_name="sentence-transformers/all-MiniLM-L6-v2"
-  )
 
-  # LLMとしてGeminiを設定
-  Settings.llm = GoogleGenAI(model="gemini-3.8-flash")
-
-  print(
-      f"📚 '{pdf_dir}' フォルダからPyMuPDFでPDFのテキストを抽出・インデックス化中..."
-  )
-
-  documents = []
-  # PDFフォルダ内の全ファイルを走査
-  for file_name in os.listdir(pdf_dir):
-    if file_name.endswith(".pdf"):
-      pdf_path = os.path.join(pdf_dir, file_name)
-      try:
-        # PyMuPDFでPDFを開いて全ページのテキストを結合
-        doc = fitz.open(pdf_path)
-        full_text = ""
-        for page_num in range(len(doc)):
-          page = doc[page_num]
-          full_text += page.get_text()
-
-        if full_text.strip():
-          # LlamaIndexのDocumentオブジェクトとして登録
-          documents.append(
-              Document(text=full_text, metadata={"file_name": file_name})
-          )
-          print(f"  - 読み込み成功: {file_name}")
-        else:
-          print(
-              f"  - 警告: '{file_name}' からテキストが抽出できませんでした。"
-          )
-      except Exception as e:
-        print(f"  - エラー ({file_name}): {e}")
-
-  if not documents:
-    raise ValueError("有効なテキストが抽出されたPDFがありません。")
-
-  # ベクトルストアインデックスの構築
-  index = VectorStoreIndex.from_documents(documents)
-
-  # クエリエンジンの作成（類似度が高い上位のチャンクを根拠として抽出）
-  query_engine = index.as_query_engine(similarity_top_k=3)
-
-  print("✅ ローカルRAGエンジンの構築が完了しました！")
-  return query_engine
+def _is_retryable_error(exc: Exception) -> bool:
+    """503や一時的なRPM/混雑など、再試行で回復し得るエラーか判定する"""
+    if is_daily_quota_error(exc):
+        return False
+    msg = str(exc).upper()
+    return (
+        "503" in msg
+        or "UNAVAILABLE" in msg
+        or "429" in msg
+        or "RESOURCE_EXHAUSTED" in msg
+        or "OVERLOADED" in msg
+        or "HIGH DEMAND" in msg
+    )
 
 
-if __name__ == "__main__":
-  # 単体テスト実行用（自動リトライ機能付き）
-  engine = create_local_rag_engine()
+def call_llm_with_retry(
+    prompt: str,
+    max_retries_per_model: int = 5,
+    base_delay: float = 3.0,
+    max_sleep: float = 25.0,
+) -> str:
+    """一時的エラー時は待機リトライし、日次上限（RPD）時は即座に中断する"""
+    api_key = _get_api_key()
+    last_error: Exception | None = None
 
-  query_text = (
-      "各論文におけるAIモデルの精度と臨床的課題について教えてください。"
-  )
-  print(f"\n🔍 質問中: {query_text}")
+    for model_name in MODEL_CANDIDATES:
+        llm = GoogleGenAI(model=model_name, api_key=api_key)
+        for attempt in range(1, max_retries_per_model + 1):
+            try:
+                res = llm.complete(prompt)
+                return str(res)
+            except Exception as exc:
+                if is_daily_quota_error(exc):
+                    raise DailyQuotaExceededError(
+                        f"[{model_name}] 1日あたりのAPI上限（RPD）に達したため即時停止します: {exc}"
+                    ) from exc
+                last_error = exc
+                if not _is_retryable_error(exc):
+                    raise
+                if attempt < max_retries_per_model:
+                    sleep_sec = min(base_delay * (2 ** (attempt - 1)), max_sleep)
+                    print(
+                        f"[{model_name}] 一時的エラーのため {sleep_sec:.1f}秒 待機して再試行します "
+                        f"({attempt}/{max_retries_per_model}): {exc}"
+                    )
+                    time.sleep(sleep_sec)
+                else:
+                    print(f"[{model_name}] 再試行上限に達しました。")
 
-  max_retries = 3
-  response = None
+    raise RuntimeError(f"候補モデルで応答に失敗しました: {last_error}")
 
-  for attempt in range(max_retries):
-    try:
-      response = engine.query(query_text)
-      break
-    except ServerError as se:
-      if attempt < max_retries - 1:
-        print(
-            f"サーバーが混雑しています（試行"
-            f" {attempt + 1}/{max_retries})... 5秒後に再試行します。"
-        )
-        time.sleep(5)
-      else:
-        raise se
 
-  print("\n--- ローカルRAGからの回答 ---")
-  print(response)
+def init_settings(model_name: str = "models/gemini-3.8-flash") -> None:
+    """LLM（Gemini）と多言語埋め込みモデル（BAAI/bge-m3）を初期化する"""
+    global _EMBED_MODEL_CACHE
+    api_key = _get_api_key()
+
+    Settings.llm = GoogleGenAI(
+        model=model_name,
+        api_key=api_key,
+    )
+    if _EMBED_MODEL_CACHE is None:
+        _EMBED_MODEL_CACHE = HuggingFaceEmbedding(model_name="BAAI/bge-m3")
+    Settings.embed_model = _EMBED_MODEL_CACHE
+
+    Settings.node_parser = SentenceSplitter(
+        chunk_size=512,
+        chunk_overlap=64,
+    )
+
+
+def get_or_create_paper_index(pdf_path: str) -> VectorStoreIndex:
+    """論文ごとのインデックスを作成・保存し、既存ならディスクから読み込む（完全ローカル処理）"""
+    init_settings()
+    paper_id = os.path.splitext(os.path.basename(pdf_path))[0]
+    persist_dir = os.path.join(STORAGE_ROOT, paper_id)
+
+    if os.path.exists(persist_dir) and os.listdir(persist_dir):
+        storage_context = StorageContext.from_defaults(persist_dir=persist_dir)
+        return load_index_from_storage(storage_context)
+
+    docs = load_pdf_documents(pdf_path)
+    index = VectorStoreIndex.from_documents(docs)
+    os.makedirs(persist_dir, exist_ok=True)
+    index.storage_context.persist(persist_dir=persist_dir)
+    return index
+
+
+def _build_rag_prompt(question: str, context_blocks: list[str]) -> str:
+    joined_context = "\n\n".join(context_blocks)
+    return (
+        "以下の医学論文から抽出された根拠コンテキストのみをもとに、質問に日本語で正確かつ簡潔に回答してください。"
+        "コンテキストに書かれていない事実は推測で補わず、「記載が確認できません」と明記してください。\n\n"
+        f"--- 根拠コンテキスト ---\n{joined_context}\n\n"
+        f"--- 質問 ---\n{question}"
+    )
+
+
+def query_rag_single_paper(pdf_path: str, question: str, top_k: int = 3) -> dict[str, Any]:
+    """RAGモード：単一論文を検索し、回答と出典（ファイル名・ページ・抜粋）を返す"""
+    index = get_or_create_paper_index(pdf_path)
+    retriever = index.as_retriever(similarity_top_k=top_k)
+    nodes = retriever.retrieve(question)
+
+    sources = []
+    context_blocks = []
+    for idx, node in enumerate(nodes, start=1):
+        file_name = node.metadata.get("file_name", "unknown")
+        page = node.metadata.get("page", "?")
+        content = node.node.get_content()
+        context_blocks.append(f"[抜粋{idx} | {file_name} p.{page}]\n{content}")
+        sources.append({
+            "file_name": file_name,
+            "page": page,
+            "score": round(node.score, 3) if node.score is not None else None,
+            "text": content[:300] + "...",
+        })
+
+    prompt = _build_rag_prompt(question, context_blocks)
+    answer = call_llm_with_retry(prompt)
+
+    return {
+        "answer": answer,
+        "sources": sources,
+    }
+
+
+def query_fulltext_single_paper(pdf_path: str, question: str) -> dict[str, Any]:
+    """全文モード：論文の全ページテキストを直接コンテキストとして渡して回答する"""
+    init_settings()
+    docs = load_pdf_documents(pdf_path)
+    full_text = "\n\n".join(
+        [f"[Page {d.metadata['page']}]\n{d.text}" for d in docs]
+    )
+    prompt = (
+        "以下の医学論文の全文データのみを根拠に、質問に日本語で回答してください。"
+        "回答には必ず該当するページ番号（例: Page 3）を明記してください。\n\n"
+        f"--- 論文全文 ---\n{full_text}\n\n"
+        f"--- 質問 ---\n{question}"
+    )
+    answer = call_llm_with_retry(prompt)
+    return {
+        "answer": answer,
+        "sources": [{
+            "file_name": os.path.basename(pdf_path),
+            "page": "全文投入",
+            "score": None,
+            "text": "論文全体（全ページ）をコンテキストとして使用",
+        }],
+    }

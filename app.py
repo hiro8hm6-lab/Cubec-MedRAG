@@ -1,127 +1,72 @@
+import glob
 import os
-import time
 import streamlit as st
 from dotenv import load_dotenv
-from google import genai
-from google.genai.errors import ServerError
+from rag_backend import query_fulltext_single_paper, query_rag_single_paper
 
-# 環境変数の読み込み
 load_dotenv()
-client = genai.Client()
 
-# ページ設定
-st.set_page_config(
-    page_title="Cubec-MedRAG: Clinical Medical RAG",
-    page_icon="🩺",
-    layout="wide"
+st.set_page_config(page_title="Cubec-MedRAG", layout="wide")
+st.title("Cubec-MedRAG：医療論文クロス分析・根拠追跡システム")
+
+st.sidebar.header("検索・分析設定")
+mode = st.sidebar.radio(
+    "実行モードを選択",
+    options=[
+        "RAGモード（ベクトル検索＋根拠抽出）",
+        "全文モード（全ページ直接投入）",
+    ],
+    index=0,
 )
 
-# タイトルとバックグラウンドの説明（医療者視点をアピール）
-st.title("🩺 Cubec-MedRAG: 医療・放射線論文クロスアナリティクス・プラットフォーム")
-st.markdown("""
-**開発者**: 現役医学部生 / 元・理学療法士  
-**概要**: 複数の医学・放射線論文PDFをマルチモーダルに横断解析し、
-単なるモデル精度（AUC等）だけでなく、**「臨床実装に向けた障壁」「ワークフロー統合」「ヒューマン・イン・ザ・ループ」**の観点から構造化比較するAIシステム。
-""")
-
-st.markdown("---")
-
-# サイドバー：PDFフォルダからの自動検出
-st.sidebar.header("📁 1. 論文データ選択 (PDFフォルダ)")
-
-pdf_dir = "PDF"
-available_pdfs = []
-if os.path.exists(pdf_dir):
-    available_pdfs = [f for f in os.listdir(pdf_dir) if f.endswith(".pdf")]
-
-if available_pdfs:
-    # デフォルトで全ファイルを選択状態にする
-    selected_pdfs = st.sidebar.multiselect(
-        "分析対象とする論文にチェックを入れてください:",
-        available_pdfs,
-        default=available_pdfs
-    )
-else:
-    st.sidebar.warning("⚠️ 'PDF' フォルダ内にPDFファイルが見つかりません。")
-    selected_pdfs = []
-
-st.sidebar.markdown("---")
-st.sidebar.header("⚙️ 2. 分析パラメータ")
-analysis_mode = st.sidebar.selectbox(
-    "分析の視点を選択",
-    [
-        "包括的横断比較（臨床課題・モダリティ・性能・障壁）",
-        "臨床実装リスク＆ワークフロー評価特化",
-        "エビデンスの限界とバイアス検証"
-    ]
+top_k = st.sidebar.slider(
+    "取得する根拠チャンク数（RAGモード時）",
+    min_value=1,
+    max_value=8,
+    value=4,
+    disabled=not mode.startswith("RAG"),
 )
 
-# メイン画面：プロンプトのカスタマイズ
-default_prompt = (
-    "これら複数の医療・放射線分野の論文を横断的に分析し、"
-    "医療従事者（臨床医・放射線科医・医学物理士）の視点から以下の4項目について比較・構造化してまとめてください。\n\n"
-    "1. 各論文の主要テーマと解決しようとしている臨床課題の比較\n"
-    "2. 使用されたモダリティやデータ（規模・特性）の違い\n"
-    "3. AIモデルの性能・評価結果における共通点と相違点（AIの得意・不得意の質的特性）\n"
-    "4. 臨床実装（Clinical Implementation）に向けた共通の障壁（ワークフロー統合、自動化バイアス、前向きエビデンスの不足）"
+pdf_files = sorted(glob.glob("./PDF/*.pdf"))
+if not pdf_files:
+    st.warning("./PDF フォルダにPDFファイルが見つかりません。")
+    st.stop()
+
+default_pdfs = pdf_files[:2] if len(pdf_files) >= 2 else pdf_files
+selected_pdfs = st.sidebar.multiselect(
+    "分析・比較する論文を選択（複数選択可）",
+    options=pdf_files,
+    default=default_pdfs,
+    format_func=lambda p: os.path.basename(p),
 )
 
-query_text = st.text_area(
-    "💡 AIへの分析指示（プロンプトの調整が可能です）:",
-    default_prompt,
-    height=120
+question = st.text_area(
+    "質問を入力してください（例：研究対象・手法・評価指標と結果の違いを比較してください）",
+    height=100,
 )
 
-# 実行ボタン
-if st.button("🚀 選択した論文の横断分析を実行する", type="primary"):
-    if not selected_pdfs:
-        st.warning("⚠️ サイドバーから分析対象の論文を少なくとも1つ選択してください。")
-    elif not query_text:
-        st.warning("⚠️ 分析指示を入力してください。")
+if st.button("分析を実行", type="primary"):
+    if not question.strip():
+        st.warning("質問を入力してください。")
+    elif not selected_pdfs:
+        st.warning("分析する論文を1つ以上選択してください。")
     else:
-        with st.spinner("🤖 サーバー混雑を自動回避しながら、Gemini APIがマルチモーダル解析中..."):
-            try:
-                file_objs = []
-                # PDFフォルダ内の選択されたファイルをGeminiにアップロード
-                for pdf_name in selected_pdfs:
-                    pdf_path = os.path.join(pdf_dir, pdf_name)
-                    if os.path.exists(pdf_path):
-                        file_obj = client.files.upload(file=pdf_path)
-                        file_objs.append(file_obj)
+        cols = st.columns(len(selected_pdfs))
+        for col, pdf_path in zip(cols, selected_pdfs):
+            paper_name = os.path.basename(pdf_path)
+            with col:
+                st.subheader(f"📄 {paper_name}")
+                with st.spinner("検索・分析中..."):
+                    if mode.startswith("RAG"):
+                        result = query_rag_single_paper(pdf_path, question, top_k=top_k)
+                    else:
+                        result = query_fulltext_single_paper(pdf_path, question)
 
-                # --- 自動リトライ付きのGemini呼び出し ---
-                max_retries = 3
-                response = None
-                for attempt in range(max_retries):
-                    try:
-                        response = client.models.generate_content(
-                            model="gemini-3.8-flash",
-                            contents=[*file_objs, f"【分析モード: {analysis_mode}】\n\n{query_text}"]
-                        )
-                        break
-                    except ServerError as se:
-                        if attempt < max_retries - 1:
-                            time.sleep(5)
-                        else:
-                            raise se
+                st.markdown("### 回答")
+                st.write(result["answer"])
 
-                # 結果の表示
-                st.success("✅ 横断分析レポートの生成が完了しました！")
-                st.markdown("---")
-                st.markdown("### 📊 臨床・技術 横断比較分析レポート")
-                st.markdown(response.text)
-
-                # --- レポートのダウンロード（エクスポート） ---
-                st.markdown("---")
-                st.subheader("💾 レポートのエクスポート")
-                st.markdown("生成された分析結果をMarkdownファイルとしてダウンロードできます。抄読会や研究ノートにご活用ください。")
-                
-                st.download_button(
-                    label="📥 比較レポートをダウンロード (.md)",
-                    data=response.text,
-                    file_name="Cubec-MedRAG_Cross_Analysis_Report.md",
-                    mime="text/markdown"
-                )
-
-            except Exception as e:
-                st.error(f"❌ エラーが発生しました（サーバーが混雑している可能性があります。少し時間を置いて再度お試しください）: {e}")
+                st.markdown("### 出典・根拠ノード")
+                for idx, src in enumerate(result["sources"], start=1):
+                    score_str = f" / score: {src['score']}" if src["score"] is not None else ""
+                    with st.expander(f"根拠 {idx}: {src['file_name']} (Page {src['page']}{score_str})"):
+                        st.caption(src["text"])

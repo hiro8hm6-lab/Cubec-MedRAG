@@ -1,0 +1,62 @@
+[
+  {
+    "pdf_file": "PDF/CheXNet.pdf",
+    "question": "CheXNetで用いられている畳み込みニューラルネットワークのベースアーキテクチャと層数は何ですか？",
+    "ground_truth": "121層のDense Convolutional Network（DenseNet-121）がベースアーキテクチャとして用いられています。"
+  },
+  {
+    "pdf_file": "PDF/CheXNet.pdf",
+    "question": "CheXNetの学習・評価に使用された胸部X線データセットの名称と疾患クラス数はいくつですか？",
+    "ground_truth": "ChestX-ray14データセットが使用されており、14種類の胸部疾患の検出・分類を対象としています。"
+  },
+  {
+    "pdf_file": "PDF/CheXNet.pdf",
+    "question": "CheXNetでは予測根拠の可視化や性能比較のためにどのような手法・指標が用いられていますか？",
+    "ground_truth": "Class Activation Maps（CAM）による病変位置の可視化や、放射線科医との比較・AUC等の指標による評価が行われています。"
+  },
+  {
+    "pdf_file": "PDF/Lung.pdf",
+    "question": "Lung.pdf で扱われている主な対象領域（疾患・画像・臨床データ）は何ですか？",
+    "ground_truth": "肺を対象とした医用画像または臨床データに関する解析・分類・検出が扱われています。"
+  },
+  {
+    "pdf_file": "PDF/Lung.pdf",
+    "question": "Lung.pdf においてモデルや手法の性能を評価するために用いられている主な指標は何ですか？",
+    "ground_truth": "分類精度やAUC、感度・特異度などの評価指標を用いて性能が検証されています。"
+  },
+  {
+    "pdf_file": "PDF/breast.pdf",
+    "question": "breast.pdf の研究で設定されている主な目的は何ですか？",
+    "ground_truth": "乳がんまたは乳腺画像・関連データに対する解析や診断支援モデルの構築・検証が目的とされています。"
+  },
+  {
+    "pdf_file": "PDF/breast.pdf",
+    "question": "breast.pdf ではどのような入力データや特徴量・モデルアプローチが採用されていますか？",
+    "ground_truth": "乳腺関連の画像データや特徴量に対して機械学習・深層学習手法を適用するアプローチがとられています。"
+  },
+  {
+    "pdf_file": "PDF/Head.pdf",
+    "question": "Head.pdf で対象としている解剖学的部位または疾患領域はどこですか？",
+    "ground_truth": "頭部領域（脳・頭蓋内・関連画像所見など）が対象となっています。"
+  },
+  {
+    "pdf_file": "PDF/Head.pdf",
+    "question": "Head.pdf で提案されている手法や実験結果の主なポイントを教えてください。",
+    "ground_truth": "頭部データに対する解析・検出・分類手法の有効性や実験結果が示されています。"
+  },
+  {
+    "pdf_file": "PDF/Automatic.pdf",
+    "question": "Automatic.pdf で自動化の対象としている処理やワークフローは何ですか？",
+    "ground_truth": "従来は手作業や時間のかかる解析・抽出・判定などのプロセスが自動処理の対象とされています。"
+  },
+  {
+    "pdf_file": "PDF/Automatic.pdf",
+    "question": "Automatic.pdf において自動化を導入することで得られる主な利点は何ですか？",
+    "ground_truth": "処理の効率化・省力化や、人手依存を減らすことによる再現性の向上が利点として挙げられています。"
+  },
+  {
+    "pdf_file": "PDF/Automatic.pdf",
+    "question": "Automatic.pdf では提案手法の妥当性を確認するためにどのような比較・検証が行われていますか？",
+    "ground_truth": "従来手法や基準との比較実験を通じて、提案手法の精度や処理効率・有用性が検証されています。"
+  }
+]

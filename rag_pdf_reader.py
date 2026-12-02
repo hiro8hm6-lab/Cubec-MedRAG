@@ -1,29 +1,26 @@
 import os
-from dotenv import load_dotenv
-from google import genai
+import fitz  # PyMuPDF
+from llama_index.core import Document
 
-# .env ファイルからAPIキーを読み込む
-load_dotenv()
 
-# Geminiクライアントの初期化
-client = genai.Client()
+def load_pdf_documents(pdf_path: str) -> list[Document]:
+    """PDFファイルをページ単位で読み込み、ファイル名とページ番号をメタデータに付与する"""
+    docs: list[Document] = []
+    file_name = os.path.basename(pdf_path)
 
-# 1. 準備したPDFファイルをGeminiのファイルAPIにアップロードする
-pdf_path = "sample_medical.pdf"  # ←お手元のPDFファイル名に変更してください
+    with fitz.open(pdf_path) as doc:
+        for page_idx, page in enumerate(doc, start=1):
+            text = page.get_text("text").strip()
+            if not text:
+                continue
+            docs.append(
+                Document(
+                    text=text,
+                    metadata={
+                        "file_name": file_name,
+                        "page": page_idx,
+                    },
+                )
+            )
 
-print(f"'{pdf_path}' をアップロードしています...")
-uploaded_file = client.files.upload(file=pdf_path)
-print(f"アップロード完了: {uploaded_file.name}")
-
-# 2. アップロードしたPDFをコンテキストにして質問を投げる
-print("\nPDFの内容を解析し、質問に対する回答を生成しています...")
-response = client.models.generate_content(
-    model="gemini-3.8-flash",
-    contents=[
-        uploaded_file,
-        "この文書の主要なポイントを3つにまとめて、医療従事者向けにわかりやすく解説してください。"
-    ]
-)
-
-print("\n--- PDFに基づくAIからの回答 ---")
-print(response.text)
+    return docs

@@ -1,27 +1,22 @@
-# 軽量で安全なPython公式イメージをベースにする
-FROM python:3.11-slim
+FROM python:3.13-slim
 
-# 作業ディレクトリの設定
 WORKDIR /app
 
-# システム依存パッケージのインストール（PyMuPDFやビルドに必要な最小限のツール）
-RUN apt-get update && apt-get install -y \
+# ライブラリのビルドやPDF処理に必要な最小限のシステムパッケージを導入
+RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
-    curl \
     && rm -rf /var/lib/apt/lists/*
 
-# 依存関係ファイルを先にコピーしてキャッシュを活用
+# 先に requirements.txt だけコピーしてキャッシュを効かせる
 COPY requirements.txt .
-
-# Pythonパッケージのインストール
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# アプリケーションの全ファイルをコンテナ内にコピー
+# アプリケーションコードをコピー
 COPY . .
 
-# Streamlitのデフォルトポートを公開
+# Streamlit のデフォルトポートを公開
 EXPOSE 8501
 
-# コンテナ起動時にStreamlitアプリを実行するコマンド
-ENTRYPOINT ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+# コンテナ起動時に Streamlit を立ち上げる
+CMD ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501"]
