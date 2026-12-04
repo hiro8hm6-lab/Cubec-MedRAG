@@ -22,4 +22,5 @@
 - `Dockerfile` / `.dockerignore`: コンテナ化のための設定ファイル
 
 ## 📊 評価状況（RAGAS）
-- Free Tier の日次リクエスト上限（RPD=20）および `503` 高負荷の影響を踏まえ、キャッシュ活用と段階実行で評価を進めています（API枠回復後に `ragas_eval_results.csv` のスコアを追記予定）。
+- 単一論文 RAG（`top_k=3`、`CheXNet.pdf` 対象 3 件）における `Faithfulness` 平均スコアは **`0.5000`**（有効スコア 2 件がいずれも `0.5`、1 件は評価時に `TimeoutError` で未算出、`ragas_eval_results.csv` に出力済み）。
+- 取得チャンク（`top_k=3`）への該当箇所の取り込み改善やタイムアウト対策、評価データセットの拡充は今後の改善課題としています。
