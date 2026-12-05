@@ -3,7 +3,14 @@ import time
 from typing import Any
 
 from dotenv import load_dotenv
-from llama_index.core import Document, Settings, StorageContext, VectorStoreIndex, load_index_from_storage
+from llama_index.core import (
+    Document,
+    PromptTemplate,
+    Settings,
+    StorageContext,
+    VectorStoreIndex,
+    load_index_from_storage,
+)
 from llama_index.core.node_parser import SentenceSplitter
 from llama_index.core.vector_stores import SimpleVectorStore
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
@@ -14,11 +21,43 @@ load_dotenv()
 DEFAULT_EMBED_MODEL = "BAAI/bge-m3"
 DEFAULT_STORAGE_DIR = "./storage"
 DEFAULT_TOP_K = 3
+DEFAULT_CHUNK_SIZE = 512
+DEFAULT_CHUNK_OVERLAP = 64
 
 MODEL_CANDIDATES = [
     "models/gemini-3.8-flash",
     "models/gemini-2.5-flash",
 ]
+
+STRICT_QA_PROMPT = PromptTemplate(
+    "あなたは医学論文の読解アシスタントです。\n"
+    "以下の【コンテキスト】に明記されている事実のみに基づいて質問に回答してください。\n"
+    "【厳守ルール】\n"
+    "1. 【コンテキスト】に書かれていない一般知識・推測・補足説明は一切追加しないでください。\n"
+    "2. モデル名・データセット名・評価指標・数値は【コンテキスト】の記述に正確に従ってください。\n"
+    "3. 【コンテキスト】に根拠がない項目は、推測せず「提供されたコンテキストには記載がありません」と明記してください。\n\n"
+    "【コンテキスト】\n"
+    "{context_str}\n\n"
+    "【質問】\n"
+    "{query_str}\n\n"
+    "【回答】\n"
+)
+
+STRICT_REFINE_PROMPT = PromptTemplate(
+    "あなたは医学論文の読解アシスタントです。\n"
+    "既存の回答を、新しい【コンテキスト】に明記されている事実のみを用いて必要に応じて更新または補完してください。\n"
+    "【厳守ルール】\n"
+    "1. 【コンテキスト】および既存の回答に書かれていない一般知識・推測・補足説明は一切追加しないでください。\n"
+    "2. 新しい【コンテキスト】に無関係な情報や根拠のない記述は含めないでください。\n"
+    "3. 根拠が不足している点は推測せず、「提供されたコンテキストには記載がありません」と扱ってください。\n\n"
+    "【質問】\n"
+    "{query_str}\n\n"
+    "【既存の回答】\n"
+    "{existing_answer}\n\n"
+    "【新しいコンテキスト】\n"
+    "{context_msg}\n\n"
+    "【更新後の回答】\n"
+)
 
 
 def _resolve_api_key() -> str | None:
@@ -75,8 +114,11 @@ def get_llm(
 def _load_or_create_index(
     pdf_path: str,
     storage_dir: str = DEFAULT_STORAGE_DIR,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
 ) -> VectorStoreIndex:
-    if Settings.embed_model is None:
+    # Settings.embed_model を先に参照するとデフォルト(OpenAI)解決が走るため、先にセットする
+    if getattr(Settings, "_embed_model", None) is None:
         Settings.embed_model = get_embedding_model()
 
     safe_name = os.path.basename(pdf_path).replace("/", "_").replace("\\", "_")
@@ -99,7 +141,7 @@ def _load_or_create_index(
     except Exception as exc:
         raise RuntimeError(f"PDFの読み込みに失敗しました ({pdf_path}): {exc}") from exc
 
-    splitter = SentenceSplitter(chunk_size=512, chunk_overlap=64)
+    splitter = SentenceSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     nodes = splitter.get_nodes_from_documents([Document(text=full_text, metadata={"source": pdf_path})])
 
     os.makedirs(persist_dir, exist_ok=True)
@@ -126,6 +168,8 @@ def _query_with_model_fallback(
                 query_engine = index.as_query_engine(
                     similarity_top_k=top_k,
                     llm=llm,
+                    text_qa_template=STRICT_QA_PROMPT,
+                    refine_template=STRICT_REFINE_PROMPT,
                 )
                 response = query_engine.query(query_text)
                 source_nodes = getattr(response, "source_nodes", []) or []

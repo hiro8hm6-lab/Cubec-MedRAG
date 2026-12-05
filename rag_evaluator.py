@@ -78,8 +78,9 @@ def build_evaluator_llm(
 
 
 def build_evaluator_embeddings() -> Any:
-    embed_model = get_embedding_model()
-    Settings.embed_model = embed_model
+    if getattr(Settings, "_embed_model", None) is None:
+        Settings.embed_model = get_embedding_model()
+    embed_model = Settings.embed_model
     model_name = getattr(embed_model, "model_name", DEFAULT_EMBED_MODEL)
     return HuggingFaceEmbeddings(model=model_name)
 
@@ -254,7 +255,7 @@ def run_evaluation(
             records.append(rec)
             continue
 
-        print("[{idx}/{total}] RAG回答生成中: {pdf_path} | {question[:40]}...")
+        print(f"[{idx}/{total}] RAG回答生成中: {pdf_path} | {question[:40]}...")
         try:
             rec = generate_single_record(item=item, top_k=top_k)
             cache[cache_key] = rec
